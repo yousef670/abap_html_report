@@ -1,1 +1,3994 @@
+*------------------------------------------------------------*
+* New way of showing reports in sap
+* For instructions on how to use see the attached documentation
+* Created by : Yousef Mahmoud
+* For contact : yousefmahmoudpoi@gmial.com
+* https://www.linkedin.com/in/-yousef-mahmoud-/
+*------------------------------------------------------------*
 
+
+
+CLASS zcl_html_report DEFINITION
+  PUBLIC
+  FINAL
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+
+    TYPES: BEGIN OF ty_html_column,
+             fieldname         TYPE fieldname,
+             header            TYPE string,
+             decimals          TYPE i,
+             suffix            TYPE string,
+             total_mode        TYPE c LENGTH 1,
+             total_text        TYPE string,
+             numerator         TYPE fieldname,
+             denominator       TYPE fieldname,
+             editable          TYPE abap_bool,
+             header_color      TYPE string,
+             header_text_color TYPE string,
+             cell_color        TYPE string,
+             cell_text_color   TYPE string,
+             group_title       TYPE string,
+*             total_mode        TYPE c LENGTH 1,
+             total_decimals    TYPE i,
+             total_numerator   TYPE fieldname,
+             total_denominator TYPE fieldname,
+             freeze            TYPE abap_bool,
+             searchable TYPE abap_bool,
+           END OF ty_html_column.
+
+    TYPES ty_html_columns TYPE STANDARD TABLE
+      OF ty_html_column WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ty_html_options,
+             report_title  TYPE string,
+             report_text   TYPE string,
+             blank_row     TYPE abap_bool,
+             show_totals   TYPE abap_bool,
+             toolbar_html  TYPE string,
+             freeze_header TYPE abap_bool,
+           END OF ty_html_options.
+
+    CLASS-METHODS display
+      IMPORTING
+        it_columns TYPE ty_html_columns OPTIONAL
+        is_options TYPE ty_html_options OPTIONAL
+        io_parent  TYPE REF TO cl_gui_container OPTIONAL
+      EXPORTING
+        ev_error   TYPE string
+      CHANGING
+        ct_data    TYPE ANY TABLE
+        co_html    TYPE REF TO cl_gui_html_viewer.
+  PROTECTED SECTION.
+
+  PRIVATE SECTION.
+
+    TYPES ty_row_refs TYPE STANDARD TABLE
+      OF REF TO data WITH EMPTY KEY.
+
+    TYPES: BEGIN OF ty_export,
+             viewer   TYPE REF TO cl_gui_html_viewer,
+             data_ref TYPE REF TO data,
+             columns  TYPE ty_html_columns,
+             options  TYPE ty_html_options,
+             row_refs TYPE ty_row_refs,
+             revision TYPE i,
+           END OF ty_export.
+
+    TYPES ty_exports TYPE STANDARD TABLE
+      OF ty_export WITH EMPTY KEY.
+
+    CLASS-DATA gt_exports  TYPE ty_exports.
+    CLASS-DATA gv_revision TYPE i.
+
+    CLASS-METHODS prepare_columns
+      IMPORTING
+        it_data    TYPE ANY TABLE
+        it_columns TYPE ty_html_columns
+      EXPORTING
+        et_columns TYPE ty_html_columns
+        ev_error   TYPE string.
+
+    CLASS-METHODS build_html
+      IMPORTING
+        it_data     TYPE ANY TABLE
+        it_columns  TYPE ty_html_columns
+        is_options  TYPE ty_html_options
+        iv_revision TYPE i
+        iv_notice   TYPE string OPTIONAL
+      EXPORTING
+        ev_html     TYPE string
+        ev_error    TYPE string.
+
+    CLASS-METHODS render
+      IMPORTING
+        iv_notice  TYPE string OPTIONAL
+      EXPORTING
+        ev_error   TYPE string
+      CHANGING
+        cs_context TYPE ty_export.
+
+    CLASS-METHODS format_value
+      IMPORTING
+        iv_value       TYPE any
+        iv_decimals    TYPE i OPTIONAL
+      RETURNING
+        VALUE(rv_text) TYPE string.
+
+    CLASS-METHODS format_number
+      IMPORTING
+        iv_value       TYPE decfloat34
+        iv_decimals    TYPE i OPTIONAL
+      RETURNING
+        VALUE(rv_text) TYPE string.
+
+    CLASS-METHODS is_numeric
+      IMPORTING
+        iv_value          TYPE any
+      RETURNING
+        VALUE(rv_numeric) TYPE abap_bool.
+
+    CLASS-METHODS can_edit
+      IMPORTING
+        iv_value           TYPE any
+      RETURNING
+        VALUE(rv_editable) TYPE abap_bool.
+
+    CLASS-METHODS escape_html
+      IMPORTING
+        iv_text        TYPE string
+      RETURNING
+        VALUE(rv_text) TYPE string.
+
+    CLASS-METHODS on_sapevent
+      FOR EVENT sapevent OF cl_gui_html_viewer
+      IMPORTING
+        action
+        postdata
+        sender.
+
+    CLASS-METHODS handle_edit
+      IMPORTING
+        iv_payload TYPE string
+      EXPORTING
+        ev_error   TYPE string
+      CHANGING
+        cs_context TYPE ty_export.
+
+    CLASS-METHODS assign_value
+      IMPORTING
+        iv_text  TYPE string
+      EXPORTING
+        ev_error TYPE string
+      CHANGING
+        cv_value TYPE any.
+
+    CLASS-METHODS native_alv
+      IMPORTING
+        iv_action  TYPE string
+        ir_data    TYPE REF TO data
+        it_columns TYPE ty_html_columns
+        is_options TYPE ty_html_options
+      EXPORTING
+        ev_error   TYPE string.
+
+ENDCLASS.
+
+
+
+CLASS ZCL_HTML_REPORT IMPLEMENTATION.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>ASSIGN_VALUE
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_TEXT                        TYPE        STRING
+* | [<---] EV_ERROR                       TYPE        STRING
+* | [<-->] CV_VALUE                       TYPE        ANY
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD assign_value.
+
+*------------------------------------------------------------*
+* Validate And Assign Edited Value
+*------------------------------------------------------------*
+
+    DATA: lo_type    TYPE REF TO cl_abap_typedescr,
+          lo_element TYPE REF TO cl_abap_elemdescr,
+
+          lr_new     TYPE REF TO data,
+
+          lv_length  TYPE i,
+          lv_date    TYPE d,
+          lv_time    TYPE t,
+          lv_decimal TYPE decfloat34.
+
+    FIELD-SYMBOLS:
+      <lv_new> TYPE any.
+
+    CLEAR ev_error.
+
+    TRY.
+
+*------------------------------------------------------------*
+* Detect Original Field Type
+*------------------------------------------------------------*
+
+        lo_type =
+          cl_abap_typedescr=>describe_by_data(
+            cv_value
+          ).
+
+        IF can_edit( cv_value ) = abap_false.
+
+          ev_error = 'Unsupported editable field type'.
+
+          RETURN.
+
+        ENDIF.
+
+        lo_element ?= lo_type.
+
+*------------------------------------------------------------*
+* Create Temporary Field Of Same Type
+*------------------------------------------------------------*
+
+        CREATE DATA lr_new
+          TYPE HANDLE lo_element.
+
+        ASSIGN lr_new->*
+          TO <lv_new>.
+
+*------------------------------------------------------------*
+* Validate Value According To Data Type
+*------------------------------------------------------------*
+
+        CASE lo_type->type_kind.
+
+*------------------------------------------------------------*
+* Character Field
+*------------------------------------------------------------*
+
+          WHEN cl_abap_typedescr=>typekind_char.
+
+            DESCRIBE FIELD <lv_new>
+              LENGTH lv_length
+              IN CHARACTER MODE.
+
+            IF strlen( iv_text ) > lv_length.
+
+              ev_error =
+                |Maximum field length is { lv_length }|.
+
+              RETURN.
+
+            ENDIF.
+
+            <lv_new> = iv_text.
+
+*------------------------------------------------------------*
+* String Field
+*------------------------------------------------------------*
+
+          WHEN cl_abap_typedescr=>typekind_string.
+
+            <lv_new> = iv_text.
+
+*------------------------------------------------------------*
+* Numeric Text Field
+*------------------------------------------------------------*
+
+          WHEN cl_abap_typedescr=>typekind_num.
+
+            DESCRIBE FIELD <lv_new>
+              LENGTH lv_length
+              IN CHARACTER MODE.
+
+            IF iv_text IS NOT INITIAL.
+
+              IF iv_text CN '0123456789'.
+
+                ev_error = 'Only digits are allowed'.
+
+                RETURN.
+
+              ENDIF.
+
+              IF strlen( iv_text ) > lv_length.
+
+                ev_error =
+                  |Maximum field length is { lv_length }|.
+
+                RETURN.
+
+              ENDIF.
+
+              <lv_new> = iv_text.
+
+            ELSE.
+
+              CLEAR <lv_new>.
+
+            ENDIF.
+
+*------------------------------------------------------------*
+* Date Field
+*------------------------------------------------------------*
+
+          WHEN cl_abap_typedescr=>typekind_date.
+
+            IF iv_text IS INITIAL OR
+               iv_text = '00000000'.
+
+              CLEAR <lv_new>.
+
+            ELSE.
+
+              IF strlen( iv_text ) <> 8 OR
+                 iv_text CN '0123456789'.
+
+                ev_error =
+                  'Date must use YYYYMMDD format'.
+
+                RETURN.
+
+              ENDIF.
+
+              lv_date = iv_text.
+
+              CALL FUNCTION 'DATE_CHECK_PLAUSIBILITY'
+                EXPORTING
+                  date   = lv_date
+                EXCEPTIONS
+                  OTHERS = 1.
+
+              IF sy-subrc <> 0.
+
+                ev_error = 'Invalid date'.
+
+                RETURN.
+
+              ENDIF.
+
+              <lv_new> = lv_date.
+
+            ENDIF.
+
+*------------------------------------------------------------*
+* Time Field
+*------------------------------------------------------------*
+
+          WHEN cl_abap_typedescr=>typekind_time.
+
+            IF iv_text IS INITIAL.
+
+              CLEAR <lv_new>.
+
+            ELSE.
+
+              IF strlen( iv_text ) <> 6 OR
+                 iv_text CN '0123456789'.
+
+                ev_error =
+                  'Time must use HHMMSS format'.
+
+                RETURN.
+
+              ENDIF.
+
+              lv_time = iv_text.
+
+              CALL FUNCTION 'TIME_CHECK_PLAUSIBILITY'
+                EXPORTING
+                  time   = lv_time
+                EXCEPTIONS
+                  OTHERS = 1.
+
+              IF sy-subrc <> 0.
+
+                ev_error = 'Invalid time'.
+
+                RETURN.
+
+              ENDIF.
+
+              <lv_new> = lv_time.
+
+            ENDIF.
+
+*------------------------------------------------------------*
+* Numeric Fields
+*------------------------------------------------------------*
+
+          WHEN OTHERS.
+
+            IF is_numeric( cv_value ) = abap_false.
+
+              ev_error = 'Unsupported field type'.
+
+              RETURN.
+
+            ENDIF.
+
+            IF iv_text IS INITIAL.
+
+              CLEAR <lv_new>.
+
+            ELSE.
+
+*------------------------------------------------------------*
+* Validate Numeric Input
+*------------------------------------------------------------*
+
+              FIND REGEX
+                '^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([Ee][+-]?[0-9]+)?$'
+                IN iv_text.
+
+              IF sy-subrc <> 0.
+
+                ev_error =
+                  'Enter a valid number using a decimal point'.
+
+                RETURN.
+
+              ENDIF.
+
+*------------------------------------------------------------*
+* Convert To Numeric Data
+*------------------------------------------------------------*
+
+              lv_decimal =
+                EXACT decfloat34( iv_text ).
+
+              IF lo_type->type_kind =
+                 cl_abap_typedescr=>typekind_float.
+
+                <lv_new> = lv_decimal.
+
+              ELSE.
+
+                <lv_new> = EXACT #( lv_decimal ).
+
+              ENDIF.
+
+            ENDIF.
+
+        ENDCASE.
+
+*------------------------------------------------------------*
+* Update Actual Field After Successful Validation
+*------------------------------------------------------------*
+
+        cv_value = <lv_new>.
+
+      CATCH cx_root INTO DATA(lx_error).
+
+        ev_error = lx_error->get_text( ).
+
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>BUILD_HTML
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IT_DATA                        TYPE        ANY TABLE
+* | [--->] IT_COLUMNS                     TYPE        TY_HTML_COLUMNS
+* | [--->] IS_OPTIONS                     TYPE        TY_HTML_OPTIONS
+* | [--->] IV_REVISION                    TYPE        I
+* | [--->] IV_NOTICE                      TYPE        STRING(optional)
+* | [<---] EV_HTML                        TYPE        STRING
+* | [<---] EV_ERROR                       TYPE        STRING
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD build_html.
+
+*------------------------------------------------------------*
+* Generate Complete Interactive HTML Report
+*------------------------------------------------------------*
+
+    TYPES: BEGIN OF ty_group_span,
+             title    TYPE string,
+             colspan  TYPE i,
+             css      TYPE string,
+             frozen   TYPE abap_bool,
+           END OF ty_group_span.
+
+    DATA: lt_group_spans TYPE STANDARD TABLE OF ty_group_span
+                         WITH EMPTY KEY,
+          ls_group_span  TYPE ty_group_span,
+          lv_has_groups  TYPE abap_bool.
+
+    DATA: lo_table   TYPE REF TO cl_abap_tabledescr,
+          lo_line    TYPE REF TO cl_abap_datadescr,
+
+          ls_column  TYPE ty_html_column,
+
+          lv_header  TYPE string,
+          lv_value   TYPE string,
+          lv_safe    TYPE string,
+          lv_input   TYPE string,
+          lv_title   TYPE string,
+          lv_desc    TYPE string,
+          lv_attr    TYPE string,
+          lv_sort    TYPE string,
+          lv_notice  TYPE string,
+          lv_column_css TYPE string,
+          lv_header_css TYPE string,
+          lv_cell_css   TYPE string,
+          lv_color      TYPE string,
+          lt_colors     TYPE string_table,
+
+          lv_col     TYPE i,
+          lv_row     TYPE i,
+          lv_colspan TYPE i,
+          lv_min_width TYPE i,
+          lv_frozen_count TYPE i,
+          lv_scroll_seen TYPE abap_bool,
+          lv_has_totals TYPE abap_bool,
+          lv_has_search TYPE abap_bool,
+          lv_label_done TYPE abap_bool,
+          lv_total_num  TYPE decfloat34,
+          lv_total_den  TYPE decfloat34,
+          lv_total      TYPE decfloat34,
+          lv_total_text TYPE string,
+          lv_total_mode TYPE c LENGTH 1,
+          lr_total_line TYPE REF TO data.
+
+    FIELD-SYMBOLS:
+      <ls_row>   TYPE any,
+      <lv_field> TYPE any,
+      <ls_group> TYPE ty_group_span,
+      <ls_total_template> TYPE any,
+      <lv_total_num> TYPE any,
+      <lv_total_den> TYPE any.
+
+    CLEAR: ev_html,
+           ev_error.
+
+*------------------------------------------------------------*
+* Detect Internal Table Structure
+*------------------------------------------------------------*
+
+    lo_table ?=
+      cl_abap_typedescr=>describe_by_data(
+        it_data
+      ).
+
+    lo_line =
+      lo_table->get_table_line_type( ).
+
+    lv_colspan = lines( it_columns ).
+
+    IF lv_colspan = 0.
+
+      ev_error = 'No columns found'.
+
+      RETURN.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Validate optional total configuration before rendering
+*------------------------------------------------------------*
+
+    IF is_options-show_totals = abap_true.
+
+      CREATE DATA lr_total_line TYPE HANDLE lo_line.
+      ASSIGN lr_total_line->* TO <ls_total_template>.
+
+      LOOP AT it_columns INTO ls_column.
+
+        lv_total_mode = ls_column-total_mode.
+        TRANSLATE lv_total_mode TO UPPER CASE.
+
+        IF lv_total_mode IS INITIAL.
+          CONTINUE.
+        ENDIF.
+
+        IF lv_total_mode <> 'S' AND lv_total_mode <> 'R'.
+          ev_error = |Invalid total mode for { ls_column-fieldname }|.
+          RETURN.
+        ENDIF.
+
+        IF ls_column-total_decimals < 0 OR
+           ls_column-total_decimals > 14.
+          ev_error = |Invalid total decimals for { ls_column-fieldname }|.
+          RETURN.
+        ENDIF.
+
+        UNASSIGN: <lv_total_num>, <lv_total_den>.
+
+        IF lv_total_mode = 'S'.
+          IF lo_line->kind = cl_abap_typedescr=>kind_struct.
+            ASSIGN COMPONENT ls_column-fieldname
+              OF STRUCTURE <ls_total_template> TO <lv_total_num>.
+          ELSEIF lo_line->kind = cl_abap_typedescr=>kind_elem.
+            ASSIGN <ls_total_template> TO <lv_total_num>.
+          ENDIF.
+        ELSE.
+          IF lo_line->kind <> cl_abap_typedescr=>kind_struct.
+            ev_error = 'Ratio totals require a structured internal table'.
+            RETURN.
+          ENDIF.
+          IF ls_column-total_numerator IS INITIAL OR
+             ls_column-total_denominator IS INITIAL.
+            ev_error = |Missing ratio fields for { ls_column-fieldname }|.
+            RETURN.
+          ENDIF.
+          ASSIGN COMPONENT ls_column-total_numerator
+            OF STRUCTURE <ls_total_template> TO <lv_total_num>.
+          ASSIGN COMPONENT ls_column-total_denominator
+            OF STRUCTURE <ls_total_template> TO <lv_total_den>.
+        ENDIF.
+
+        IF <lv_total_num> IS NOT ASSIGNED.
+          ev_error = |Invalid total field for { ls_column-fieldname }|.
+          RETURN.
+        ENDIF.
+        IF is_numeric( <lv_total_num> ) <> abap_true.
+          ev_error = |Total requires numeric field: { ls_column-fieldname }|.
+          RETURN.
+        ENDIF.
+
+        IF lv_total_mode = 'R'.
+          IF <lv_total_den> IS NOT ASSIGNED.
+            ev_error = |Invalid denominator for { ls_column-fieldname }|.
+            RETURN.
+          ENDIF.
+          IF is_numeric( <lv_total_den> ) <> abap_true.
+            ev_error = |Denominator must be numeric: { ls_column-fieldname }|.
+            RETURN.
+          ENDIF.
+        ENDIF.
+
+        lv_has_totals = abap_true.
+
+      ENDLOOP.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Frozen columns must form a consecutive prefix of the catalog.
+* Keep original column order and edit-event indices unchanged.
+*------------------------------------------------------------*
+
+    LOOP AT it_columns INTO ls_column.
+      IF ls_column-freeze = abap_true.
+        IF lv_scroll_seen = abap_true.
+          ev_error = |Frozen column { ls_column-fieldname } must be at the left.|.
+          RETURN.
+        ENDIF.
+        lv_frozen_count = lv_frozen_count + 1.
+      ELSE.
+        lv_scroll_seen = abap_true.
+      ENDIF.
+    ENDLOOP.
+
+*------------------------------------------------------------*
+* Detect whether individual column search is required
+*------------------------------------------------------------*
+
+    LOOP AT it_columns INTO ls_column.
+      IF ls_column-searchable = abap_true.
+        lv_has_search = abap_true.
+        EXIT.
+      ENDIF.
+    ENDLOOP.
+
+    " Minimum table width grows with the number of columns
+    lv_min_width = lv_colspan * 170.
+
+*------------------------------------------------------------*
+* NEW - Validate Column Colors And Generate CSS
+*------------------------------------------------------------*
+
+    CLEAR: lv_col, lv_column_css.
+
+    LOOP AT it_columns INTO ls_column.
+
+      lv_col = lv_col + 1.
+
+      CLEAR: lv_header_css, lv_cell_css.
+
+      lt_colors = VALUE #(
+        ( ls_column-header_color )
+        ( ls_column-cell_color )
+        ( ls_column-header_text_color )
+        ( ls_column-cell_text_color )
+      ).
+
+      LOOP AT lt_colors INTO lv_color.
+
+        IF lv_color IS INITIAL.
+          CONTINUE.
+        ENDIF.
+
+        " Only accept RGB hex colors: #RRGGBB
+        IF strlen( lv_color ) <> 7.
+          ev_error =
+            |Invalid color { lv_color } in { ls_column-fieldname }. | &&
+            `Use #RRGGBB.`.
+          RETURN.
+        ENDIF.
+
+        IF lv_color(1) <> '#' OR
+           lv_color+1(6) CN '0123456789ABCDEFabcdef'.
+          ev_error =
+            |Invalid color { lv_color } in { ls_column-fieldname }. | &&
+            `Use #RRGGBB.`.
+          RETURN.
+        ENDIF.
+
+      ENDLOOP.
+
+      IF ls_column-header_color IS NOT INITIAL.
+        lv_header_css = lv_header_css &&
+          |background-color:{ ls_column-header_color };|.
+      ENDIF.
+
+      IF ls_column-header_text_color IS NOT INITIAL.
+        lv_header_css = lv_header_css &&
+          |color:{ ls_column-header_text_color };|.
+      ENDIF.
+
+      IF ls_column-cell_color IS NOT INITIAL.
+        lv_cell_css = lv_cell_css &&
+          |background-color:{ ls_column-cell_color };|.
+      ENDIF.
+
+      IF ls_column-cell_text_color IS NOT INITIAL.
+        lv_cell_css = lv_cell_css &&
+          |color:{ ls_column-cell_text_color };|.
+      ENDIF.
+
+      " Sticky cells require opaque backgrounds to cover scrolling cells.
+      " Preserve the existing row stripe and hover colors if no custom color.
+      IF ls_column-freeze = abap_true AND
+         ls_column-cell_color IS INITIAL.
+        lv_column_css = lv_column_css &&
+          |#dataRows td:nth-child({ lv_col NUMBER = RAW })| &&
+          `{background-color:#ffffff;}` &&
+          |#dataRows tr:nth-child(even) td:nth-child({ lv_col NUMBER = RAW })| &&
+          `{background-color:#f2f6fa;}` &&
+          |#dataRows tr:hover td:nth-child({ lv_col NUMBER = RAW })| &&
+          `{background-color:#e1efff;}`.
+      ENDIF.
+
+      IF lv_header_css IS NOT INITIAL.
+        lv_column_css = lv_column_css &&
+          |.column-header-row th:nth-child({ lv_col NUMBER = RAW })| &&
+          `{` && lv_header_css && `}`.
+      ENDIF.
+
+      IF lv_cell_css IS NOT INITIAL.
+        lv_column_css = lv_column_css &&
+          |#dataRows td:nth-child({ lv_col NUMBER = RAW })| &&
+          `{` && lv_cell_css && `}`.
+      ENDIF.
+
+      " Apply custom text color inside editable inputs as well
+      IF ls_column-cell_text_color IS NOT INITIAL.
+        lv_column_css = lv_column_css &&
+          |#dataRows td:nth-child({ lv_col NUMBER = RAW }) .edit-input| &&
+          `{color:inherit;}`.
+      ENDIF.
+
+      " Keep custom background inside editable inputs
+      IF ls_column-cell_color IS NOT INITIAL.
+        lv_column_css = lv_column_css &&
+          |#dataRows td:nth-child({ lv_col NUMBER = RAW }) .edit-input| &&
+          `{background-color:inherit;}`.
+      ENDIF.
+
+      " Group titles are optional. Adjacent equal, non-empty titles
+      " form one merged header. Ungrouped columns occupy one cell.
+      IF ls_column-group_title IS NOT INITIAL.
+        lv_has_groups = abap_true.
+        IF <ls_group> IS ASSIGNED.
+          IF <ls_group>-title = ls_column-group_title AND
+             <ls_group>-frozen = ls_column-freeze.
+            <ls_group>-colspan = <ls_group>-colspan + 1.
+            CONTINUE.
+          ENDIF.
+        ENDIF.
+      ENDIF.
+
+      APPEND INITIAL LINE TO lt_group_spans ASSIGNING <ls_group>.
+      <ls_group>-title   = ls_column-group_title.
+      <ls_group>-colspan = 1.
+      " Reuse the first column's validated header colors.
+      <ls_group>-css     = lv_header_css.
+      <ls_group>-frozen  = ls_column-freeze.
+
+    ENDLOOP.
+
+*------------------------------------------------------------*
+* Prepare Report Header
+*------------------------------------------------------------*
+
+    lv_title = escape_html(
+      is_options-report_title
+    ).
+
+    lv_desc = escape_html(
+      is_options-report_text
+    ).
+
+    lv_notice = escape_html(
+      iv_notice
+    ).
+
+*------------------------------------------------------------*
+* HTML And CSS
+*------------------------------------------------------------*
+
+    ev_html =
+
+      `<!DOCTYPE html>` &&
+      `<html>` &&
+      `<head>` &&
+
+      `<meta charset="UTF-8">` &&
+
+      `<meta http-equiv="X-UA-Compatible" content="IE=edge">` &&
+
+      `<style>` &&
+
+*------------------------------------------------------------*
+* Body Design
+*------------------------------------------------------------*
+
+      `body{` &&
+      `font-family:Arial,sans-serif;` &&
+      `background:#f4f6f9;` &&
+      `margin:20px;` &&
+      `color:#243447;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Navy Report Title
+*------------------------------------------------------------*
+
+      `.report-title-row th{` &&
+      `background:#203B5A;` &&
+      `color:#ffffff;` &&
+      `border:none;` &&
+      `padding:25px 15px 10px 15px;` &&
+      `text-align:center;` &&
+      `}` &&
+
+      `.report-title{` &&
+      `font-size:28px;` &&
+      `font-weight:bold;` &&
+      `color:#ffffff;` &&
+      `text-align:center;` &&
+      `margin:0;` &&
+      `white-space:pre-wrap;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Report Description
+*------------------------------------------------------------*
+
+      `.report-description-row th{` &&
+      `background:#203B5A;` &&
+      `color:#ffffff;` &&
+      `border:none;` &&
+      `padding:10px 15px 18px 15px;` &&
+      `text-align:center;` &&
+      `}` &&
+
+      `.report-description{` &&
+      `font-size:20px;` &&
+      `font-weight:bold;` &&
+      `color:#ffffff;` &&
+      `text-align:center;` &&
+      `white-space:pre-wrap;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Column Header Design
+*------------------------------------------------------------*
+
+      `.column-header-row th{` &&
+      `background:#203B5A;` &&
+      `color:#ffffff;` &&
+      `border:none;` &&
+      `padding:12px 10px;` &&
+      `text-align:center;` &&
+      `vertical-align:middle;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Optional Group Header Design
+*------------------------------------------------------------*
+
+      `.group-header-row th{` &&
+      `background:#203B5A;` &&
+      `color:#ffffff;` &&
+      `font-size:18px;` &&
+      `font-weight:bold;` &&
+      `text-align:center;` &&
+      `white-space:pre-wrap;` &&
+      `padding:10px;` &&
+      `border:1px solid #dce3eb;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Toolbar Design
+*------------------------------------------------------------*
+
+      `.toolbar{margin-bottom:15px;}` &&
+
+      `.btn{` &&
+      `display:inline-block;` &&
+      `background:#17365d;` &&
+      `color:white;` &&
+      `border:0;` &&
+      `padding:10px 16px;` &&
+      `margin:4px;` &&
+      `border-radius:4px;` &&
+      `cursor:pointer;` &&
+      `text-decoration:none;` &&
+      `font-size:13px;` &&
+      `}` &&
+
+      `.btn:hover{background:#274d7c;}` &&
+
+      `.excel{background:#217346;}` &&
+
+      `.excel:hover{background:#185c37;}` &&
+
+*------------------------------------------------------------*
+* Global Search
+*------------------------------------------------------------*
+
+      `#globalSearch{` &&
+      `padding:10px;` &&
+      `width:250px;` &&
+      `border:1px solid #b9c5d3;` &&
+      `border-radius:4px;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Table Design
+*------------------------------------------------------------*
+
+      `.table-wrapper{` &&
+      `width:100%;` &&
+      `max-width:100%;` &&
+      `overflow-x:auto;` &&
+      `overflow-y:hidden;` &&
+      `}` &&
+
+      `table{` &&
+      `width:100%;` &&
+      |min-width:{ lv_min_width NUMBER = RAW }px;| &&
+      `table-layout:auto;` &&
+      `border-collapse:collapse;` &&
+      `background:white;` &&
+      `}` &&
+
+      `.column-header-row th{` &&
+      `min-width:150px;` &&
+      `}` &&
+
+      `#dataRows td{` &&
+      `padding:10px;` &&
+      `border:1px solid #dce3eb;` &&
+      `font-size:13px;` &&
+      `white-space:nowrap;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Sorting Button Design
+*------------------------------------------------------------*
+
+      `.sort-btn{` &&
+      `width:100%;` &&
+      `background:transparent;` &&
+      `color:inherit;` &&
+      `border:0;` &&
+      `cursor:pointer;` &&
+      `font-family:Arial,sans-serif;` &&
+      `font-size:18px;` &&
+      `font-weight:bold;` &&
+      `white-space:pre-wrap;` &&
+      `text-align:center;` &&
+      `}` &&
+
+      `.sort-icon{` &&
+      `font-size:13px;` &&
+      `margin-left:4px;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Column Search Design
+*------------------------------------------------------------*
+
+      `.column-search{` &&
+      `width:100%;` &&
+      `min-width:70px;` &&
+      `box-sizing:border-box;` &&
+      `padding:6px;` &&
+      `border:1px solid #b9c5d3;` &&
+      `}` &&
+
+      `.filter-row th{` &&
+      `background:#e7edf4;` &&
+      `padding:5px;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Data Row Design
+*------------------------------------------------------------*
+
+      `#dataRows tr:nth-child(even){` &&
+      `background:#f2f6fa;` &&
+      `}` &&
+
+      `#dataRows tr:hover{background:#e1efff;}` &&
+
+      `#reportTotals td{` &&
+      `background:#dce5f0;` &&
+      `color:#203b5a;` &&
+      `font-size:13px;` &&
+      `font-weight:bold;` &&
+      `padding:10px;` &&
+      `border:1px solid #c6d2e0;` &&
+      `border-top:2px solid #203b5a;` &&
+      `white-space:nowrap;` &&
+      `}` &&
+
+      `.numeric{text-align:right;}` &&
+
+      `.text{text-align:left;}` &&
+
+      `.blank td{` &&
+      `height:15px;` &&
+      `background:white;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Editable Cell Design
+*------------------------------------------------------------*
+
+      `.edit-input{` &&
+      `width:100%;` &&
+      `min-width:80px;` &&
+      `box-sizing:border-box;` &&
+      `padding:7px;` &&
+      `font-family:Arial,sans-serif;` &&
+      `font-size:13px;` &&
+      `color:#243447;` &&
+      `background:#fffbea;` &&
+      `border:1px solid #d6bc65;` &&
+      `border-radius:3px;` &&
+      `outline:none;` &&
+      `}` &&
+
+      `.edit-input:focus{` &&
+      `background:#ffffff;` &&
+      `border:2px solid #2874a6;` &&
+      `}` &&
+
+      `.numeric .edit-input{text-align:right;}` &&
+
+      `.edit-indicator{` &&
+      `font-size:13px;` &&
+      `color:#ffe082;` &&
+      `margin-left:5px;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* Status And Notification Design
+*------------------------------------------------------------*
+
+      `.status{` &&
+      `margin-top:10px;` &&
+      `font-size:12px;` &&
+      `color:#64748b;` &&
+      `}` &&
+
+      `.notice{` &&
+      `padding:10px;` &&
+      `margin-bottom:10px;` &&
+      `background:#ffffff;` &&
+      `border:1px solid #b9c5d3;` &&
+      `color:#243447;` &&
+      `font-size:13px;` &&
+      `}` &&
+
+*------------------------------------------------------------*
+* NEW - Dynamic Column Colors
+*------------------------------------------------------------*
+
+      lv_column_css &&
+
+*------------------------------------------------------------*
+* Print Settings
+*------------------------------------------------------------*
+
+      `@media screen{` &&
+      `table.has-frozen-columns{border-collapse:separate;border-spacing:0;}` &&
+      `.table-wrapper.has-frozen-header{overflow-y:auto;max-height:70vh;}` &&
+      `.has-frozen-header table{border-collapse:separate;border-spacing:0;}` &&
+      `.has-frozen-header .column-header-row th{` &&
+      `position:sticky;top:0;z-index:4;` &&
+      `box-shadow:0 1px 0 #8192a6;}` &&
+      `.has-frozen-header .column-header-row th:nth-child(-n+` &&
+      |{ lv_frozen_count NUMBER = RAW }| &&
+      `){z-index:5;}` &&
+      `}` &&
+
+      `@media print{` &&
+
+      `.toolbar,.filter-row,.status,.notice{display:none;}` &&
+
+      `body{background:white;margin:0;}` &&
+
+      `.table-wrapper{overflow:visible;max-height:none!important;}` &&
+
+      `table{min-width:0;}` &&
+      `.column-header-row th{min-width:0;}` &&
+      `#dataRows td,#reportTotals td{white-space:normal;}` &&
+
+      `.edit-input{background:white;border:none;padding:0;}` &&
+
+      `.edit-indicator,.sort-icon{display:none;}` &&
+
+      `}` &&
+
+      `</style>` &&
+      `<style id="freezeStyles"></style>`.
+
+*------------------------------------------------------------*
+* JavaScript Global Variables
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `<script>` &&
+
+      `var sortColumn=-1;` &&
+      `var sortDirection=1;` &&
+      `var busy=false;` &&
+
+      |var reportRevision={ iv_revision };| &&
+      |var freezeCount={ lv_frozen_count NUMBER = RAW };| &&
+      `var freezeObserver=null;`.
+
+*------------------------------------------------------------*
+* Freeze columns - calculate actual widths after table layout.
+* CSS sticky is supported by the Edge/WebView2 browser control.
+* Only screen styles are generated; printing stays unchanged.
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function syncFrozenColumns(){` &&
+      ` if(!freezeCount){return;}` &&
+      ` var table=document.getElementById("reportTable");` &&
+      ` var style=document.getElementById("freezeStyles");` &&
+      ` if(!table||!style){return;}` &&
+      ` var header=table.querySelector(".column-header-row");` &&
+      ` if(!header){return;}` &&
+      ` var offsets=[],left=0,rules="";` &&
+      ` for(var i=0;i<freezeCount;i++){` &&
+      `  offsets.push(left);` &&
+      `  var n=i+1;` &&
+      `  var pos="position:sticky;left:"+left+"px;";` &&
+      `  var edge=(n===freezeCount)?` &&
+      `   "box-shadow:2px 0 0 #8192a6;":"";` &&
+      `  rules+="#dataRows td:nth-child("+n+"),"+` &&
+      `   "#reportTotals td:nth-child("+n+"){"+pos+` &&
+      `   "z-index:2;"+edge+"}";` &&
+      `  rules+=".column-header-row th:nth-child("+n+"),"+` &&
+      `   ".filter-row th:nth-child("+n+"){"+pos+` &&
+      `   "z-index:3;"+edge+"}";` &&
+      `  left+=header.cells[i].getBoundingClientRect().width;` &&
+      ` }` &&
+      ` var group=table.querySelector(".group-header-row");` &&
+      ` if(group){` &&
+      `  var start=0;` &&
+      `  for(var j=0;j<group.cells.length;j++){` &&
+      `   var span=group.cells[j].colSpan;` &&
+      `   if(start+span<=freezeCount){` &&
+      `    rules+=".group-header-row th:nth-child("+(j+1)+` &&
+      `     "){position:sticky;left:"+offsets[start]+` &&
+      `     "px;z-index:3;}";` &&
+      `   }` &&
+      `   start+=span;` &&
+      `  }` &&
+      ` }` &&
+      ` var css="@media screen{"+rules+"}";` &&
+      ` if(style.textContent!==css){style.textContent=css;}` &&
+      `}` &&
+      `function initFrozenColumns(){` &&
+      ` if(!freezeCount){return;}` &&
+      ` var table=document.getElementById("reportTable");` &&
+      ` var header=table.querySelector(".column-header-row");` &&
+      ` table.className+=" has-frozen-columns";` &&
+      ` syncFrozenColumns();` &&
+      ` window.addEventListener("resize",syncFrozenColumns);` &&
+      ` if(typeof ResizeObserver!=="undefined"){` &&
+      `  freezeObserver=new ResizeObserver(syncFrozenColumns);` &&
+      `  for(var i=0;i<freezeCount;i++){` &&
+      `   freezeObserver.observe(header.cells[i]);` &&
+      `  }` &&
+      ` }` &&
+      `}`.
+
+*------------------------------------------------------------*
+* Optional vertical freeze of column headers only
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function resizeFrozenHeader(){` &&
+      ` var wrapper=document.getElementById("reportWrapper");` &&
+      ` if(!wrapper){return;}` &&
+      ` var viewport=window.innerHeight||document.documentElement.clientHeight;` &&
+      ` var top=wrapper.getBoundingClientRect().top;` &&
+      ` var height=Math.max(120,Math.floor(viewport-Math.max(0,top)-55));` &&
+      ` wrapper.style.maxHeight=height+"px";` &&
+      `}` &&
+      `function initFrozenHeader(){` &&
+      ` var wrapper=document.getElementById("reportWrapper");` &&
+      ` if(!wrapper||wrapper.className.indexOf("has-frozen-header")<0){return;}` &&
+      ` resizeFrozenHeader();` &&
+      ` window.addEventListener("resize",resizeFrozenHeader);` &&
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Read Cell Value
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function cellText(cell){` &&
+
+      ` var inputs=cell.getElementsByTagName("input");` &&
+
+      ` if(inputs.length>0){` &&
+
+      `  return inputs[0].value;` &&
+
+      ` }` &&
+
+      ` return typeof cell.textContent==="string"` &&
+
+      ` ? cell.textContent : cell.innerText;` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Retrieve Data Rows
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function getRows(){` &&
+
+      ` var source=document.getElementById("dataRows").rows;` &&
+
+      ` var rows=[];` &&
+
+      ` for(var i=0;i<source.length;i++){` &&
+
+      `  rows.push(source[i]);` &&
+
+      ` }` &&
+
+      ` return rows;` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Global And Column Search
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function filterRows(){` &&
+
+      ` if(busy){return;}` &&
+
+      ` var global=document.getElementById("globalSearch")` &&
+      `.value.toLowerCase();` &&
+
+      ` var inputs=document.getElementsByClassName("column-search");` &&
+      ` var queries=[];` &&
+      ` for(var k=0;k<inputs.length;k++){` &&
+      `  var col=Number(inputs[k].getAttribute("data-col"));` &&
+      `  queries[col]=inputs[k].value.toLowerCase();` &&
+      ` }` &&
+
+      ` var rows=getRows();` &&
+
+      ` var visible=0;` &&
+
+      ` for(var i=0;i<rows.length;i++){` &&
+
+      `  var row=rows[i];` &&
+
+      `  var match=true;` &&
+
+      `  var combined="";` &&
+
+      `  for(var c=0;c<row.cells.length;c++){` &&
+
+      `   var text=cellText(row.cells[c]).toLowerCase();` &&
+
+      `   combined+=text+" ";` &&
+
+      `   var query=queries[c]||"";` &&
+
+      `   if(query!=="" && text.indexOf(query)===-1){` &&
+
+      `    match=false;` &&
+
+      `   }` &&
+
+      `  }` &&
+
+      `  if(global!=="" && combined.indexOf(global)===-1){` &&
+
+      `   match=false;` &&
+
+      `  }` &&
+
+      `  row.style.display=match?"":"none";` &&
+
+      `  if(match){visible++;}` &&
+
+      ` }` &&
+
+      ` document.getElementById("rowStatus").innerHTML=` &&
+
+      ` "Showing "+visible+" of "+rows.length+" records";` &&
+
+      ` document.getElementById("emptyMessage").style.display=` &&
+
+      ` visible===0?"block":"none";` &&
+      ` syncFrozenColumns();` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Sorting
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function sortRows(col){` &&
+
+      ` if(busy){return;}` &&
+
+      ` if(sortColumn===col){` &&
+
+      `  sortDirection=-sortDirection;` &&
+
+      ` }else{` &&
+
+      `  sortColumn=col;` &&
+
+      `  sortDirection=1;` &&
+
+      ` }` &&
+
+      ` var rows=getRows();` &&
+
+      ` var body=document.getElementById("dataRows");` &&
+
+      ` rows.sort(function(a,b){` &&
+
+      `  var ac=a.cells[col];` &&
+
+      `  var bc=b.cells[col];` &&
+
+      `  var an=ac.getAttribute("data-number");` &&
+
+      `  var bn=bc.getAttribute("data-number");` &&
+
+      `  var result=0;` &&
+
+      `  if(an!==null && bn!==null &&` &&
+
+      `     !isNaN(Number(an)) && !isNaN(Number(bn))){` &&
+
+      `   var x=Number(an);` &&
+
+      `   var y=Number(bn);` &&
+
+      `   result=x<y?-1:(x>y?1:0);` &&
+
+      `  }else{` &&
+
+      `   var x=cellText(ac).toLowerCase();` &&
+
+      `   var y=cellText(bc).toLowerCase();` &&
+
+      `   result=x.localeCompare(y);` &&
+
+      `  }` &&
+
+      `  if(result===0){` &&
+
+      `   return Number(a.getAttribute("data-index"))-` &&
+
+      `          Number(b.getAttribute("data-index"));` &&
+
+      `  }` &&
+
+      `  return result*sortDirection;` &&
+
+      ` });` &&
+
+      ` for(var i=0;i<rows.length;i++){` &&
+
+      `  body.appendChild(rows[i]);` &&
+
+      ` }` &&
+
+      ` updateSortIcons();` &&
+
+      ` filterRows();` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Sort Icons
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function updateSortIcons(){` &&
+
+      ` var icons=document.getElementsByClassName("sort-icon");` &&
+
+      ` for(var i=0;i<icons.length;i++){` &&
+
+      `  if(i===sortColumn){` &&
+
+      `   icons[i].innerHTML=sortDirection===1?` &&
+
+      `   "&#9650;":"&#9660;";` &&
+
+      `  }else{` &&
+
+      `   icons[i].innerHTML="&#8597;";` &&
+
+      `  }` &&
+
+      ` }` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Reset Report
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function resetReport(){` &&
+
+      ` if(busy){return;}` &&
+
+      ` document.getElementById("globalSearch").value="";` &&
+
+      ` var inputs=document.getElementsByClassName("column-search");` &&
+
+      ` for(var i=0;i<inputs.length;i++){` &&
+
+      `  inputs[i].value="";` &&
+
+      ` }` &&
+
+      ` var rows=getRows();` &&
+
+      ` var body=document.getElementById("dataRows");` &&
+
+      ` rows.sort(function(a,b){` &&
+
+      `  return Number(a.getAttribute("data-index"))-` &&
+
+      `         Number(b.getAttribute("data-index"));` &&
+
+      ` });` &&
+
+      ` for(var i=0;i<rows.length;i++){` &&
+
+      `  body.appendChild(rows[i]);` &&
+
+      ` }` &&
+
+      ` sortColumn=-1;` &&
+
+      ` sortDirection=1;` &&
+
+      ` updateSortIcons();` &&
+
+      ` filterRows();` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - UTF-8 Text Encoding
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function textToHex(value){` &&
+
+      ` var encoded=encodeURIComponent(value);` &&
+
+      ` var result="";` &&
+
+      ` for(var i=0;i<encoded.length;i++){` &&
+
+      `  if(encoded.charAt(i)==="%"){` &&
+
+      `   result+=encoded.substr(i+1,2);` &&
+
+      `   i+=2;` &&
+
+      `  }else{` &&
+
+      `   var hex=encoded.charCodeAt(i).toString(16);` &&
+
+      `   if(hex.length<2){hex="0"+hex;}` &&
+
+      `   result+=hex;` &&
+
+      `  }` &&
+
+      ` }` &&
+
+      ` return result.toUpperCase();` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Submit Edited Cell
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function submitEdit(input){` &&
+
+      ` if(busy){return false;}` &&
+
+      ` var newValue=input.value;` &&
+
+      ` var oldValue=input.defaultValue;` &&
+
+      ` if(newValue===oldValue){return false;}` &&
+
+      ` var row=input.getAttribute("data-row");` &&
+
+      ` var col=input.getAttribute("data-col");` &&
+
+      ` var hex;` &&
+
+      ` try{hex=textToHex(newValue);}` &&
+
+      ` catch(e){` &&
+
+      `  alert("Invalid input text");` &&
+
+      `  input.value=oldValue;` &&
+
+      `  return false;` &&
+
+      ` }` &&
+
+      ` if(hex.length>8000){` &&
+
+      `  alert("Edited value is too long");` &&
+
+      `  input.value=oldValue;` &&
+
+      `  return false;` &&
+
+      ` }` &&
+
+      ` busy=true;` &&
+
+      ` document.getElementById("rowStatus").innerHTML=` &&
+
+      ` "Updating internal table...";` &&
+
+      ` document.getElementById("editPayload").value=` &&
+
+      ` reportRevision+"_"+row+"_"+col+"_H"+hex+"_Z";` &&
+
+      ` document.getElementById("editForm").submit();` &&
+
+      ` return false;` &&
+
+      `}`.
+
+*------------------------------------------------------------*
+* JavaScript - Enter And Escape Keys
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `function editKey(event,input){` &&
+
+      ` event=event||window.event;` &&
+
+      ` var key=event.keyCode||event.which;` &&
+
+      ` if(key===13){` &&
+
+      `  submitEdit(input);` &&
+
+      `  if(event.preventDefault){event.preventDefault();}` &&
+
+      `  event.returnValue=false;` &&
+
+      `  return false;` &&
+
+      ` }` &&
+
+      ` if(key===27 && !busy){` &&
+
+      `  input.value=input.defaultValue;` &&
+
+      `  return false;` &&
+
+      ` }` &&
+
+      ` return true;` &&
+
+      `}` &&
+
+      `</script>` &&
+
+      `</head>` &&
+
+      `<body>`.
+
+*------------------------------------------------------------*
+* Hidden Form For Editable Cell Events
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `<form id="editForm" method="post"` &&
+
+      ` action="SAPEVENT:EDIT_CELL"` &&
+
+      ` style="display:none">` &&
+
+      `<input type="hidden"` &&
+
+      ` name="payload"` &&
+
+      ` id="editPayload">` &&
+
+      `</form>`.
+
+*------------------------------------------------------------*
+* Toolbar Buttons
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+
+      `<div class="toolbar">` &&
+
+      `<input type="text" id="globalSearch"` &&
+
+      ` placeholder="Search entire report..."` &&
+
+      ` oninput="filterRows()"` &&
+
+      ` onkeyup="filterRows()">` &&
+
+*------------------------------------------------------------*
+* Excel Export Button
+*------------------------------------------------------------*
+
+      `<a class="btn excel"` &&
+
+      ` onclick="return !busy;"` &&
+
+      ` href="SAPEVENT:EXPORT_EXCEL">` &&
+
+      `Export to Excel</a>` &&
+
+*------------------------------------------------------------*
+* Print Button
+*------------------------------------------------------------*
+
+      `<button type="button" class="btn"` &&
+
+      ` onclick="if(!busy){window.print();}">` &&
+
+      `Print Report</button>` &&
+
+*------------------------------------------------------------*
+* Reset Button
+*------------------------------------------------------------*
+
+      `<button type="button" class="btn"` &&
+
+      ` onclick="resetReport()">` &&
+
+      `Reset Filters</button>` &&
+
+*------------------------------------------------------------*
+* Standard ALV Button
+*------------------------------------------------------------*
+
+      `<a class="btn"` &&
+
+      ` onclick="return !busy;"` &&
+
+      ` href="SAPEVENT:STANDARD_ALV">` &&
+
+      `Standard ALV</a>`.
+
+*------------------------------------------------------------*
+* Additional Custom Toolbar Buttons
+*------------------------------------------------------------*
+
+    IF is_options-toolbar_html IS NOT INITIAL.
+
+      ev_html = ev_html &&
+        is_options-toolbar_html.
+
+    ENDIF.
+
+    ev_html = ev_html && `</div>`.
+
+*------------------------------------------------------------*
+* Display Update Notification
+*------------------------------------------------------------*
+
+    IF lv_notice IS NOT INITIAL.
+
+      ev_html = ev_html &&
+
+        `<div class="notice">` &&
+
+        lv_notice &&
+
+        `</div>`.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Start HTML Table
+*------------------------------------------------------------*
+
+    IF is_options-freeze_header = abap_true.
+      ev_html = ev_html &&
+        `<div id="reportWrapper" class="table-wrapper has-frozen-header">`.
+    ELSE.
+      ev_html = ev_html &&
+        `<div id="reportWrapper" class="table-wrapper">`.
+    ENDIF.
+
+    ev_html = ev_html &&
+      `<table id="reportTable">` &&
+      `<thead>`.
+
+*------------------------------------------------------------*
+* Report Title
+*------------------------------------------------------------*
+
+    IF lv_title IS NOT INITIAL.
+
+      ev_html = ev_html &&
+
+        `<tr class="report-title-row">` &&
+
+        |<th colspan="{ lv_colspan }">| &&
+
+        `<div class="report-title">` &&
+
+        lv_title &&
+
+        `</div></th></tr>`.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Report Description
+*------------------------------------------------------------*
+
+    IF lv_desc IS NOT INITIAL.
+
+      ev_html = ev_html &&
+
+        `<tr class="report-description-row">` &&
+
+        |<th colspan="{ lv_colspan }">| &&
+
+        `<div class="report-description">` &&
+
+        lv_desc &&
+
+        `</div></th></tr>`.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Optional Merged Group Headers
+*------------------------------------------------------------*
+
+    IF lv_has_groups = abap_true.
+
+      ev_html = ev_html && `<tr class="group-header-row">`.
+
+      LOOP AT lt_group_spans INTO ls_group_span.
+
+        lv_header = escape_html( ls_group_span-title ).
+
+        IF lv_header IS INITIAL.
+          lv_header = `&nbsp;`.
+        ENDIF.
+
+        " CSS contains only the previously validated color values.
+        ev_html = ev_html &&
+          |<th colspan="{ ls_group_span-colspan NUMBER = RAW }"| &&
+          | style="{ ls_group_span-css }">| &&
+          lv_header && `</th>`.
+
+      ENDLOOP.
+
+      ev_html = ev_html && `</tr>`.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Dynamic Column Headers
+*------------------------------------------------------------*
+
+    ev_html = ev_html &&
+      `<tr class="column-header-row">`.
+
+    CLEAR lv_col.
+
+    LOOP AT it_columns INTO ls_column.
+
+      lv_header = escape_html(
+        ls_column-header
+      ).
+
+      ev_html = ev_html &&
+
+        `<th>` &&
+
+        |<button type="button" class="sort-btn" | &&
+
+        |onclick="sortRows({ lv_col })">| &&
+
+        lv_header &&
+
+        ` <span class="sort-icon">&#8597;</span>`.
+
+*------------------------------------------------------------*
+* Editable Column Indicator
+*------------------------------------------------------------*
+
+      IF ls_column-editable = abap_true.
+
+        ev_html = ev_html &&
+
+          `<span class="edit-indicator"` &&
+
+          ` title="Editable column">&#9998;</span>`.
+
+      ENDIF.
+
+      ev_html = ev_html &&
+        `</button></th>`.
+
+      lv_col = lv_col + 1.
+
+    ENDLOOP.
+
+    ev_html = ev_html && `</tr>`.
+
+*------------------------------------------------------------*
+* Individual Column Search Fields
+*------------------------------------------------------------*
+
+    IF lv_has_search = abap_true.
+
+      ev_html = ev_html &&
+        `<tr class="filter-row">`.
+
+      CLEAR lv_col.
+
+      LOOP AT it_columns INTO ls_column.
+
+        " Always generate a cell to preserve column alignment
+        ev_html = ev_html && `<th>`.
+
+        IF ls_column-searchable = abap_true.
+
+          ev_html = ev_html &&
+            `<input type="text"` &&
+            ` class="column-search"` &&
+            | data-col="{ lv_col NUMBER = RAW }"| &&
+            ` placeholder="Search..."` &&
+            ` oninput="filterRows()"` &&
+            ` onkeyup="filterRows()">`.
+
+        ENDIF.
+
+        ev_html = ev_html && `</th>`.
+
+        lv_col = lv_col + 1.
+
+      ENDLOOP.
+
+      ev_html = ev_html && `</tr>`.
+
+    ENDIF.
+
+    ev_html = ev_html && `</thead>`.
+
+*------------------------------------------------------------*
+* Optional Blank Row
+*------------------------------------------------------------*
+
+    IF is_options-blank_row = abap_true.
+
+      ev_html = ev_html &&
+
+        `<tbody><tr class="blank">` &&
+
+        |<td colspan="{ lv_colspan }">| &&
+
+        `&nbsp;</td></tr></tbody>`.
+
+    ENDIF.
+
+    ev_html = ev_html &&
+      `<tbody id="dataRows">`.
+
+*------------------------------------------------------------*
+* Generate Internal Table Rows
+*------------------------------------------------------------*
+
+    CLEAR lv_row.
+
+    LOOP AT it_data ASSIGNING <ls_row>.
+
+      lv_row = lv_row + 1.
+
+      ev_html = ev_html &&
+        |<tr data-index="{ lv_row }">|.
+
+      CLEAR lv_col.
+
+*------------------------------------------------------------*
+* Generate Dynamic Cells
+*------------------------------------------------------------*
+
+      LOOP AT it_columns INTO ls_column.
+
+        lv_col = lv_col + 1.
+
+        UNASSIGN <lv_field>.
+
+        CLEAR: lv_value,
+               lv_safe,
+               lv_input,
+               lv_attr,
+               lv_sort.
+
+*------------------------------------------------------------*
+* Assign Actual Field
+*------------------------------------------------------------*
+
+        IF lo_line->kind =
+           cl_abap_typedescr=>kind_struct.
+
+          ASSIGN COMPONENT ls_column-fieldname
+            OF STRUCTURE <ls_row>
+            TO <lv_field>.
+
+        ELSE.
+
+          ASSIGN <ls_row>
+            TO <lv_field>.
+
+        ENDIF.
+
+        IF <lv_field> IS NOT ASSIGNED.
+
+          ev_error =
+            |Cannot read field { ls_column-fieldname }|.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Read Original Value
+*------------------------------------------------------------*
+
+        lv_value = format_value(
+          iv_value = <lv_field>
+        ).
+
+        lv_safe = escape_html(
+          lv_value
+        ).
+
+*------------------------------------------------------------*
+* Numeric Alignment And Sort Key
+*------------------------------------------------------------*
+
+        IF is_numeric( <lv_field> ) = abap_true.
+
+          lv_sort =
+            |{ CONV decfloat34( <lv_field> ) NUMBER = RAW }|.
+
+          lv_input = lv_sort.
+
+          lv_sort = escape(
+            val    = lv_sort
+            format = cl_abap_format=>e_html_attr
+          ).
+
+          lv_attr =
+            | class="numeric" data-number="{ lv_sort }"|.
+
+        ELSE.
+
+          lv_input = lv_value.
+
+          lv_attr = ` class="text"`.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Start Cell
+*------------------------------------------------------------*
+
+        ev_html = ev_html &&
+
+          `<td` &&
+
+          lv_attr &&
+
+          `>`.
+
+*------------------------------------------------------------*
+* Editable Cell
+*------------------------------------------------------------*
+
+        IF ls_column-editable = abap_true.
+
+          lv_input = escape(
+            val    = lv_input
+            format = cl_abap_format=>e_html_attr
+          ).
+
+          ev_html = ev_html &&
+
+            `<input type="text"` &&
+
+            ` class="edit-input"` &&
+
+            | data-row="{ lv_row }"| &&
+
+            | data-col="{ lv_col }"| &&
+
+            | value="{ lv_input }"| &&
+
+            ` autocomplete="off"` &&
+
+            ` onchange="submitEdit(this)"` &&
+
+            ` onkeydown="return editKey(event,this)"` &&
+
+            `>`.
+
+*------------------------------------------------------------*
+* Read-Only Cell
+*------------------------------------------------------------*
+
+        ELSE.
+
+          ev_html = ev_html &&
+            lv_safe.
+
+        ENDIF.
+
+        ev_html = ev_html && `</td>`.
+
+      ENDLOOP.
+
+      ev_html = ev_html && `</tr>`.
+
+    ENDLOOP.
+
+*------------------------------------------------------------*
+* Complete HTML Document
+*------------------------------------------------------------*
+
+    ev_html = ev_html && `</tbody>`.
+
+*------------------------------------------------------------*
+* Optional total row - outside the sortable/filterable tbody
+* Totals always use all records in the supplied internal table
+*------------------------------------------------------------*
+
+    IF lv_has_totals = abap_true.
+
+      ev_html = ev_html &&
+        `<tfoot id="reportTotals">` &&
+        `<tr aria-label="Total">`.
+
+      CLEAR lv_label_done.
+
+      LOOP AT it_columns INTO ls_column.
+
+        CLEAR: lv_total_num, lv_total_den, lv_total,
+               lv_total_text, lv_attr.
+
+        lv_total_mode = ls_column-total_mode.
+        TRANSLATE lv_total_mode TO UPPER CASE.
+
+        IF lv_total_mode IS INITIAL.
+
+          IF lv_label_done = abap_false.
+            lv_total_text = 'TOTAL'.
+            lv_label_done = abap_true.
+          ENDIF.
+          lv_attr = ` class="text"`.
+
+        ELSE.
+
+          TRY.
+
+              LOOP AT it_data ASSIGNING <ls_row>.
+
+                UNASSIGN: <lv_total_num>, <lv_total_den>.
+
+                IF lv_total_mode = 'S'.
+                  IF lo_line->kind = cl_abap_typedescr=>kind_struct.
+                    ASSIGN COMPONENT ls_column-fieldname
+                      OF STRUCTURE <ls_row> TO <lv_total_num>.
+                  ELSE.
+                    ASSIGN <ls_row> TO <lv_total_num>.
+                  ENDIF.
+                ELSE.
+                  ASSIGN COMPONENT ls_column-total_numerator
+                    OF STRUCTURE <ls_row> TO <lv_total_num>.
+                  ASSIGN COMPONENT ls_column-total_denominator
+                    OF STRUCTURE <ls_row> TO <lv_total_den>.
+                ENDIF.
+
+                IF <lv_total_num> IS NOT ASSIGNED.
+                  ev_error = |Cannot read total field { ls_column-fieldname }|.
+                  RETURN.
+                ENDIF.
+
+                lv_total_num = lv_total_num +
+                  CONV decfloat34( <lv_total_num> ).
+
+                IF lv_total_mode = 'R'.
+                  IF <lv_total_den> IS NOT ASSIGNED.
+                    ev_error = |Cannot read denominator for { ls_column-fieldname }|.
+                    RETURN.
+                  ENDIF.
+                  lv_total_den = lv_total_den +
+                    CONV decfloat34( <lv_total_den> ).
+                ENDIF.
+
+              ENDLOOP.
+
+              IF lv_total_mode = 'S'.
+                lv_total = lv_total_num.
+              ELSEIF lv_total_den <> 0.
+                lv_total = ( lv_total_num / lv_total_den ) * 100.
+              ENDIF.
+
+              IF lv_total_mode = 'R' AND lv_total_den = 0.
+                lv_total_text = 'N/A'.
+              ELSE.
+                lv_total = rescale(
+                  val = lv_total
+                  dec = ls_column-total_decimals ).
+
+                lv_total_text =
+                  |{ lv_total STYLE = SCALE_PRESERVING NUMBER = USER }|.
+
+                IF lv_total_mode = 'R'.
+                  lv_total_text = lv_total_text && `%`.
+                ENDIF.
+              ENDIF.
+
+            CATCH cx_sy_arithmetic_error
+                  cx_sy_conversion_error INTO DATA(lx_total).
+              ev_error = |Total error in { ls_column-fieldname }: | &&
+                         lx_total->get_text( ).
+              RETURN.
+          ENDTRY.
+
+          lv_attr = ` class="numeric"`.
+
+        ENDIF.
+
+        lv_total_text = escape_html( lv_total_text ).
+
+        ev_html = ev_html && `<td` && lv_attr && `>` &&
+                  lv_total_text && `</td>`.
+
+      ENDLOOP.
+
+      ev_html = ev_html && `</tr></tfoot>`.
+
+    ENDIF.
+
+    ev_html = ev_html &&
+
+      `</table>` &&
+
+      `</div>` &&
+
+      `<div id="emptyMessage" class="status"` &&
+
+      ` style="display:none">` &&
+
+      `No matching records</div>` &&
+
+      `<div class="status" id="rowStatus"></div>` &&
+
+      `<script>initFrozenHeader();initFrozenColumns();filterRows();</script>` &&
+
+      `</body>` &&
+
+      `</html>`.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>CAN_EDIT
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_VALUE                       TYPE        ANY
+* | [<-()] RV_EDITABLE                    TYPE        ABAP_BOOL
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD can_edit.
+
+*------------------------------------------------------------*
+* Check Whether Field Type Supports Editing
+*------------------------------------------------------------*
+
+    DATA(lo_type) =
+      cl_abap_typedescr=>describe_by_data(
+        iv_value
+      ).
+
+    rv_editable = abap_false.
+
+    CASE lo_type->type_kind.
+
+      WHEN cl_abap_typedescr=>typekind_char
+        OR cl_abap_typedescr=>typekind_string
+        OR cl_abap_typedescr=>typekind_num
+        OR cl_abap_typedescr=>typekind_date
+        OR cl_abap_typedescr=>typekind_time
+        OR cl_abap_typedescr=>typekind_int
+        OR cl_abap_typedescr=>typekind_int1
+        OR cl_abap_typedescr=>typekind_int2
+        OR cl_abap_typedescr=>typekind_int8
+        OR cl_abap_typedescr=>typekind_packed
+        OR cl_abap_typedescr=>typekind_float
+        OR cl_abap_typedescr=>typekind_decfloat16
+        OR cl_abap_typedescr=>typekind_decfloat34.
+
+        rv_editable = abap_true.
+
+    ENDCASE.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Public Method ZCL_HTML_REPORT=>DISPLAY
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IT_COLUMNS                     TYPE        TY_HTML_COLUMNS(optional)
+* | [--->] IS_OPTIONS                     TYPE        TY_HTML_OPTIONS(optional)
+* | [--->] IO_PARENT                      TYPE REF TO CL_GUI_CONTAINER(optional)
+* | [<---] EV_ERROR                       TYPE        STRING
+* | [<-->] CT_DATA                        TYPE        ANY TABLE
+* | [<-->] CO_HTML                        TYPE REF TO CL_GUI_HTML_VIEWER
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD display.
+
+*------------------------------------------------------------*
+* Main Public Display Method
+*------------------------------------------------------------*
+
+    DATA: lo_parent  TYPE REF TO cl_gui_container,
+          lt_events  TYPE cntl_simple_events,
+          ls_context TYPE ty_export,
+          lt_columns TYPE ty_html_columns,
+          lv_index   TYPE i.
+
+    CLEAR ev_error.
+
+*------------------------------------------------------------*
+* Check Execution Environment
+*------------------------------------------------------------*
+
+    IF sy-batch = abap_true.
+
+      ev_error = 'HTML Viewer requires SAP GUI'.
+
+      RETURN.
+
+    ENDIF.
+
+    TRY.
+
+*------------------------------------------------------------*
+* Prepare And Validate Dynamic Columns
+*------------------------------------------------------------*
+
+        prepare_columns(
+          EXPORTING
+            it_data    = ct_data
+            it_columns = it_columns
+          IMPORTING
+            et_columns = lt_columns
+            ev_error   = ev_error
+        ).
+
+        IF ev_error IS NOT INITIAL.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Determine Parent Container
+*------------------------------------------------------------*
+
+        IF io_parent IS BOUND.
+
+          lo_parent = io_parent.
+
+        ELSE.
+
+          lo_parent =
+            cl_gui_container=>default_screen.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Create HTML Viewer
+*------------------------------------------------------------*
+
+        IF co_html IS NOT BOUND.
+
+          CREATE OBJECT co_html
+            EXPORTING
+              parent = lo_parent
+            EXCEPTIONS
+              OTHERS = 1.
+
+          IF sy-subrc <> 0.
+
+            ev_error = 'Error creating HTML Viewer'.
+
+            RETURN.
+
+          ENDIF.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Register SAPEVENT
+*------------------------------------------------------------*
+
+        lt_events = VALUE #(
+
+          ( eventid =
+              cl_gui_html_viewer=>m_id_sapevent
+
+            appl_event = abap_false )
+
+        ).
+
+        CALL METHOD co_html->set_registered_events
+          EXPORTING
+            events = lt_events
+          EXCEPTIONS
+            OTHERS = 1.
+
+        IF sy-subrc <> 0.
+
+          ev_error =
+            'Error registering HTML Viewer events'.
+
+          RETURN.
+
+        ENDIF.
+
+        SET HANDLER
+          zcl_html_report=>on_sapevent
+          FOR co_html.
+
+*------------------------------------------------------------*
+* Store Reference To Original Internal Table
+*
+* No Internal Table Copy Is Created.
+*------------------------------------------------------------*
+
+        GET REFERENCE OF ct_data
+          INTO ls_context-data_ref.
+
+        ls_context-viewer = co_html.
+
+        ls_context-columns = lt_columns.
+
+        ls_context-options = is_options.
+
+*------------------------------------------------------------*
+* Generate And Display HTML
+*------------------------------------------------------------*
+
+        render(
+          IMPORTING
+            ev_error   = ev_error
+          CHANGING
+            cs_context = ls_context
+        ).
+
+        IF ev_error IS NOT INITIAL.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Store Viewer Context
+*------------------------------------------------------------*
+
+        READ TABLE gt_exports
+          WITH KEY viewer = co_html
+          TRANSPORTING NO FIELDS.
+
+        IF sy-subrc = 0.
+
+          lv_index = sy-tabix.
+
+          MODIFY gt_exports
+            FROM ls_context
+            INDEX lv_index.
+
+        ELSE.
+
+          APPEND ls_context
+            TO gt_exports.
+
+        ENDIF.
+
+      CATCH cx_root INTO DATA(lx_error).
+
+        ev_error = lx_error->get_text( ).
+
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>ESCAPE_HTML
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_TEXT                        TYPE        STRING
+* | [<-()] RV_TEXT                        TYPE        STRING
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD escape_html.
+
+*------------------------------------------------------------*
+* Escape HTML Special Characters
+*------------------------------------------------------------*
+
+    rv_text = escape(
+      val    = iv_text
+      format = cl_abap_format=>e_html_text
+    ).
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>FORMAT_NUMBER
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_VALUE                       TYPE        DECFLOAT34
+* | [--->] IV_DECIMALS                    TYPE        I(optional)
+* | [<-()] RV_TEXT                        TYPE        STRING
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD format_number.
+
+*------------------------------------------------------------*
+* Convert Numeric Value To Text
+* No Rounding Or Business Formatting
+*------------------------------------------------------------*
+
+    rv_text = iv_value.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>FORMAT_VALUE
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_VALUE                       TYPE        ANY
+* | [--->] IV_DECIMALS                    TYPE        I(optional)
+* | [<-()] RV_TEXT                        TYPE        STRING
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD format_value.
+
+*------------------------------------------------------------*
+* Convert Original Field Value To Text
+*------------------------------------------------------------*
+
+    rv_text = iv_value.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>HANDLE_EDIT
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_PAYLOAD                     TYPE        STRING
+* | [<---] EV_ERROR                       TYPE        STRING
+* | [<-->] CS_CONTEXT                     TYPE        TY_EXPORT
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD handle_edit.
+
+*------------------------------------------------------------*
+* Update Original Internal Table Through Row References
+*------------------------------------------------------------*
+
+    DATA: lt_parts    TYPE STANDARD TABLE OF string
+                       WITH EMPTY KEY,
+
+          lv_payload  TYPE string,
+          lv_name     TYPE string,
+          lv_revision TYPE i,
+          lv_row      TYPE i,
+          lv_col      TYPE i,
+
+          lv_rev_text TYPE string,
+          lv_row_text TYPE string,
+          lv_col_text TYPE string,
+
+          lv_hex      TYPE string,
+          lv_xstring  TYPE xstring,
+          lv_text     TYPE string,
+
+          lr_row      TYPE REF TO data,
+
+          ls_column   TYPE ty_html_column,
+          lo_row_type TYPE REF TO cl_abap_typedescr.
+
+    FIELD-SYMBOLS:
+      <ls_row>   TYPE any,
+      <lv_field> TYPE any.
+
+    CLEAR ev_error.
+
+    TRY.
+
+*------------------------------------------------------------*
+* Read Posted Payload
+*------------------------------------------------------------*
+
+        SPLIT iv_payload AT '='
+          INTO lv_name lv_payload.
+
+        IF lv_name <> 'payload'.
+
+          ev_error = 'Invalid edit request'.
+
+          RETURN.
+
+        ENDIF.
+
+        SPLIT lv_payload AT '_'
+          INTO TABLE lt_parts.
+
+        IF lines( lt_parts ) <> 5.
+
+          ev_error = 'Incomplete edit request'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF lt_parts[ 5 ] <> 'Z'.
+
+          ev_error = 'Truncated edit request'.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Retrieve Revision, Row And Column
+*------------------------------------------------------------*
+
+        lv_rev_text = lt_parts[ 1 ].
+
+        lv_row_text = lt_parts[ 2 ].
+
+        lv_col_text = lt_parts[ 3 ].
+
+        lv_hex = lt_parts[ 4 ].
+
+        IF lv_rev_text IS INITIAL OR
+           lv_row_text IS INITIAL OR
+           lv_col_text IS INITIAL.
+
+          ev_error = 'Invalid edit parameters'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF lv_rev_text CN '0123456789' OR
+           lv_row_text CN '0123456789' OR
+           lv_col_text CN '0123456789'.
+
+          ev_error =
+            'Invalid row or column identifier'.
+
+          RETURN.
+
+        ENDIF.
+
+        lv_revision = lv_rev_text.
+
+        lv_row = lv_row_text.
+
+        lv_col = lv_col_text.
+
+*------------------------------------------------------------*
+* Prevent Stale Browser Events
+*------------------------------------------------------------*
+
+        IF lv_revision <> cs_context-revision.
+
+          ev_error =
+            'Report changed. Please edit again'.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Validate Row And Column
+*------------------------------------------------------------*
+
+        IF lv_row <= 0 OR lv_col <= 0.
+
+          ev_error = 'Invalid row or column'.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Validate Editable Column
+*------------------------------------------------------------*
+
+        READ TABLE cs_context-columns
+          INDEX lv_col
+          INTO ls_column.
+
+        IF sy-subrc <> 0.
+
+          ev_error = 'Invalid column'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF ls_column-editable <> abap_true.
+
+          ev_error = 'This column is read-only'.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Validate Original Data Reference
+*------------------------------------------------------------*
+
+        IF cs_context-data_ref IS NOT BOUND.
+
+          ev_error =
+            'Original internal table is unavailable'.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Retrieve Original Row Reference
+*------------------------------------------------------------*
+
+        READ TABLE cs_context-row_refs
+          INDEX lv_row
+          INTO lr_row.
+
+        IF sy-subrc <> 0.
+
+          ev_error = 'Invalid row'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF lr_row IS NOT BOUND.
+
+          ev_error =
+            'Original row no longer exists'.
+
+          RETURN.
+
+        ENDIF.
+
+        ASSIGN lr_row->*
+          TO <ls_row>.
+
+        IF <ls_row> IS NOT ASSIGNED.
+
+          ev_error =
+            'Cannot access original row'.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Detect Row Type
+*------------------------------------------------------------*
+
+        lo_row_type =
+          cl_abap_typedescr=>describe_by_data(
+            <ls_row>
+          ).
+
+*------------------------------------------------------------*
+* Assign Actual Original Field
+*------------------------------------------------------------*
+
+        IF lo_row_type->kind =
+           cl_abap_typedescr=>kind_struct.
+
+          ASSIGN COMPONENT ls_column-fieldname
+            OF STRUCTURE <ls_row>
+            TO <lv_field>.
+
+        ELSE.
+
+          IF ls_column-fieldname = 'TABLE_LINE'.
+
+            ASSIGN <ls_row>
+              TO <lv_field>.
+
+          ENDIF.
+
+        ENDIF.
+
+        IF <lv_field> IS NOT ASSIGNED.
+
+          ev_error =
+            |Cannot access field { ls_column-fieldname }|.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Decode Submitted Value
+*------------------------------------------------------------*
+
+        IF lv_hex IS INITIAL.
+
+          ev_error = 'Missing edited value'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF lv_hex(1) <> 'H'.
+
+          ev_error = 'Invalid value encoding'.
+
+          RETURN.
+
+        ENDIF.
+
+        lv_hex = lv_hex+1.
+
+        IF strlen( lv_hex ) > 8000.
+
+          ev_error = 'Edited value is too long'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF strlen( lv_hex ) MOD 2 <> 0.
+
+          ev_error = 'Invalid hexadecimal value'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF lv_hex IS NOT INITIAL.
+
+          IF lv_hex CN '0123456789ABCDEF'.
+
+            ev_error =
+              'Invalid hexadecimal characters'.
+
+            RETURN.
+
+          ENDIF.
+
+          lv_xstring = lv_hex.
+
+          lv_text =
+            cl_abap_codepage=>convert_from(
+              source   = lv_xstring
+              codepage = 'UTF-8'
+            ).
+
+        ELSE.
+
+          CLEAR lv_text.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Validate And Update Original Internal Table
+*------------------------------------------------------------*
+
+        assign_value(
+          EXPORTING
+            iv_text  = lv_text
+          IMPORTING
+            ev_error = ev_error
+          CHANGING
+            cv_value = <lv_field>
+        ).
+
+      CATCH cx_root INTO DATA(lx_error).
+
+        ev_error = lx_error->get_text( ).
+
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>IS_NUMERIC
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_VALUE                       TYPE        ANY
+* | [<-()] RV_NUMERIC                     TYPE        ABAP_BOOL
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD is_numeric.
+
+*------------------------------------------------------------*
+* Detect Numeric Field Types
+*------------------------------------------------------------*
+
+    DATA(lo_type) =
+      cl_abap_typedescr=>describe_by_data(
+        iv_value
+      ).
+
+    rv_numeric = abap_false.
+
+    CASE lo_type->type_kind.
+
+      WHEN cl_abap_typedescr=>typekind_int
+        OR cl_abap_typedescr=>typekind_int1
+        OR cl_abap_typedescr=>typekind_int2
+        OR cl_abap_typedescr=>typekind_int8
+        OR cl_abap_typedescr=>typekind_packed
+        OR cl_abap_typedescr=>typekind_float
+        OR cl_abap_typedescr=>typekind_decfloat16
+        OR cl_abap_typedescr=>typekind_decfloat34.
+
+        rv_numeric = abap_true.
+
+    ENDCASE.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>NATIVE_ALV
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_ACTION                      TYPE        STRING
+* | [--->] IR_DATA                        TYPE REF TO DATA
+* | [--->] IT_COLUMNS                     TYPE        TY_HTML_COLUMNS
+* | [--->] IS_OPTIONS                     TYPE        TY_HTML_OPTIONS
+* | [<---] EV_ERROR                       TYPE        STRING
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD native_alv.
+
+*------------------------------------------------------------*
+* Standard ALV Popup And Native XLSX Export
+*------------------------------------------------------------*
+
+    DATA: lo_table      TYPE REF TO cl_abap_tabledescr,
+          lo_line       TYPE REF TO cl_abap_datadescr,
+
+          lo_new_struct TYPE REF TO cl_abap_structdescr,
+          lo_new_table  TYPE REF TO cl_abap_tabledescr,
+
+          lr_template   TYPE REF TO data,
+          lr_export     TYPE REF TO data,
+
+          lt_components TYPE cl_abap_structdescr=>component_table,
+          ls_component  LIKE LINE OF lt_components,
+
+          ls_column     TYPE ty_html_column,
+
+          lo_alv        TYPE REF TO cl_salv_table,
+          lo_columns    TYPE REF TO cl_salv_columns_table,
+          lo_column     TYPE REF TO cl_salv_column,
+
+          lv_short      TYPE scrtext_s,
+          lv_medium     TYPE scrtext_m,
+          lv_long       TYPE scrtext_l,
+          lv_title      TYPE lvc_title,
+
+          lv_xstring    TYPE xstring,
+          lt_binary     TYPE solix_tab,
+          lv_size       TYPE i,
+
+          lv_filename   TYPE string,
+          lv_path       TYPE string,
+          lv_fullpath   TYPE string,
+          lv_action     TYPE i.
+
+    FIELD-SYMBOLS:
+
+      <lt_data>     TYPE ANY TABLE,
+      <lt_export>   TYPE STANDARD TABLE,
+
+      <ls_data>     TYPE any,
+      <ls_export>   TYPE any,
+      <ls_template> TYPE any,
+
+      <lv_source>   TYPE any,
+      <lv_target>   TYPE any.
+
+    CLEAR ev_error.
+
+*------------------------------------------------------------*
+* Validate Requested Action
+*------------------------------------------------------------*
+
+    IF iv_action <> 'STANDARD_ALV' AND
+       iv_action <> 'EXCEL'.
+
+      ev_error = 'Invalid native ALV action'.
+
+      RETURN.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Validate Original Table Reference
+*------------------------------------------------------------*
+
+    IF ir_data IS NOT BOUND.
+
+      ev_error =
+        'Original internal table is unavailable'.
+
+      RETURN.
+
+    ENDIF.
+
+    ASSIGN ir_data->*
+      TO <lt_data>.
+
+    IF <lt_data> IS NOT ASSIGNED.
+
+      ev_error = 'Unable to access internal table'.
+
+      RETURN.
+
+    ENDIF.
+
+    IF <lt_data> IS INITIAL.
+
+      ev_error = 'No data available'.
+
+      RETURN.
+
+    ENDIF.
+
+    TRY.
+
+*------------------------------------------------------------*
+* Detect Original Internal Table Structure
+*------------------------------------------------------------*
+
+        lo_table ?=
+          cl_abap_typedescr=>describe_by_data(
+            <lt_data>
+          ).
+
+        lo_line =
+          lo_table->get_table_line_type( ).
+
+*------------------------------------------------------------*
+* Create Structure Template
+*------------------------------------------------------------*
+
+        CREATE DATA lr_template
+          TYPE HANDLE lo_line.
+
+        ASSIGN lr_template->*
+          TO <ls_template>.
+
+*------------------------------------------------------------*
+* Build Dynamic SALV Structure
+*------------------------------------------------------------*
+
+        LOOP AT it_columns INTO ls_column.
+
+          UNASSIGN <lv_source>.
+
+          IF lo_line->kind =
+             cl_abap_typedescr=>kind_struct.
+
+            ASSIGN COMPONENT ls_column-fieldname
+              OF STRUCTURE <ls_template>
+              TO <lv_source>.
+
+          ELSE.
+
+            ASSIGN <ls_template>
+              TO <lv_source>.
+
+          ENDIF.
+
+          IF <lv_source> IS NOT ASSIGNED.
+
+            ev_error =
+              |Invalid field: { ls_column-fieldname }|.
+
+            RETURN.
+
+          ENDIF.
+
+          CLEAR ls_component.
+
+          ls_component-name =
+            ls_column-fieldname.
+
+          ls_component-type ?=
+            cl_abap_typedescr=>describe_by_data(
+              <lv_source>
+            ).
+
+          APPEND ls_component
+            TO lt_components.
+
+        ENDLOOP.
+
+*------------------------------------------------------------*
+* Create Dynamic Structure
+*------------------------------------------------------------*
+
+        lo_new_struct =
+          cl_abap_structdescr=>create(
+            p_components = lt_components
+          ).
+
+*------------------------------------------------------------*
+* Create Dynamic Standard Table
+*------------------------------------------------------------*
+
+        lo_new_table =
+          cl_abap_tabledescr=>create(
+            p_line_type  = lo_new_struct
+            p_table_kind = cl_abap_tabledescr=>tablekind_std
+            p_unique     = abap_false
+          ).
+
+        CREATE DATA lr_export
+          TYPE HANDLE lo_new_table.
+
+        ASSIGN lr_export->*
+          TO <lt_export>.
+
+*------------------------------------------------------------*
+* Read Current Original Internal Table
+*------------------------------------------------------------*
+
+        LOOP AT <lt_data> ASSIGNING <ls_data>.
+
+          APPEND INITIAL LINE TO <lt_export>
+            ASSIGNING <ls_export>.
+
+          LOOP AT it_columns INTO ls_column.
+
+            UNASSIGN:
+              <lv_source>,
+              <lv_target>.
+
+            IF lo_line->kind =
+               cl_abap_typedescr=>kind_struct.
+
+              ASSIGN COMPONENT ls_column-fieldname
+                OF STRUCTURE <ls_data>
+                TO <lv_source>.
+
+            ELSE.
+
+              ASSIGN <ls_data>
+                TO <lv_source>.
+
+            ENDIF.
+
+            ASSIGN COMPONENT ls_column-fieldname
+              OF STRUCTURE <ls_export>
+              TO <lv_target>.
+
+            IF <lv_source> IS NOT ASSIGNED OR
+               <lv_target> IS NOT ASSIGNED.
+
+              ev_error =
+                |Cannot copy field { ls_column-fieldname }|.
+
+              RETURN.
+
+            ENDIF.
+
+            <lv_target> = <lv_source>.
+
+          ENDLOOP.
+
+        ENDLOOP.
+
+*------------------------------------------------------------*
+* Create Standard SALV
+*------------------------------------------------------------*
+
+        cl_salv_table=>factory(
+          EXPORTING
+            list_display = abap_false
+          IMPORTING
+            r_salv_table = lo_alv
+          CHANGING
+            t_table      = <lt_export>
+        ).
+
+*------------------------------------------------------------*
+* Enable Standard ALV Functions
+*------------------------------------------------------------*
+
+        lo_alv->get_functions(
+          )->set_all( abap_true ).
+
+        lo_alv->get_display_settings(
+          )->set_striped_pattern( abap_true ).
+
+*------------------------------------------------------------*
+* Set Dynamic Report Title
+*------------------------------------------------------------*
+
+        lv_title = is_options-report_title.
+
+        IF lv_title IS INITIAL.
+
+          lv_title = 'Standard ALV'.
+
+        ENDIF.
+
+        lo_alv->get_display_settings(
+          )->set_list_header( lv_title ).
+
+*------------------------------------------------------------*
+* Optimize Column Width
+*------------------------------------------------------------*
+
+        lo_columns =
+          lo_alv->get_columns( ).
+
+        lo_columns->set_optimize(
+          abap_true
+        ).
+
+*------------------------------------------------------------*
+* Set Dynamic Column Headings
+*------------------------------------------------------------*
+
+        LOOP AT it_columns INTO ls_column.
+
+          lo_column =
+            lo_columns->get_column(
+              ls_column-fieldname
+            ).
+
+          lv_short = ls_column-header.
+
+          lv_medium = ls_column-header.
+
+          lv_long = ls_column-header.
+
+          lo_column->set_short_text(
+            lv_short
+          ).
+
+          lo_column->set_medium_text(
+            lv_medium
+          ).
+
+          lo_column->set_long_text(
+            lv_long
+          ).
+
+        ENDLOOP.
+
+*------------------------------------------------------------*
+* Execute Selected Action
+*------------------------------------------------------------*
+
+        CASE iv_action.
+
+*------------------------------------------------------------*
+* Standard ALV Popup
+*------------------------------------------------------------*
+
+          WHEN 'STANDARD_ALV'.
+
+            lo_alv->set_screen_popup(
+              start_column = 5
+              end_column   = 150
+              start_line   = 3
+              end_line     = 25
+            ).
+
+            lo_alv->display( ).
+
+*------------------------------------------------------------*
+* Excel Export
+*------------------------------------------------------------*
+
+          WHEN 'EXCEL'.
+
+*------------------------------------------------------------*
+* Generate Native XLSX File
+*------------------------------------------------------------*
+
+            lv_xstring =
+              lo_alv->to_xml(
+                xml_type = if_salv_bs_xml=>c_type_xlsx
+              ).
+
+            IF lv_xstring IS INITIAL.
+
+              ev_error = 'Excel generation failed'.
+
+              RETURN.
+
+            ENDIF.
+
+*------------------------------------------------------------*
+* Convert XLSX To Binary
+*------------------------------------------------------------*
+
+            lt_binary =
+              cl_bcs_convert=>xstring_to_solix(
+                lv_xstring
+              ).
+
+            lv_size = xstrlen( lv_xstring ).
+
+*------------------------------------------------------------*
+* Open File Save Dialog
+*------------------------------------------------------------*
+
+            CALL METHOD cl_gui_frontend_services=>file_save_dialog
+              EXPORTING
+                window_title      = 'Save Report'
+                default_extension = 'xlsx'
+                default_file_name = 'Report.xlsx'
+                file_filter       =
+                                    'Excel Workbook (*.xlsx)|*.xlsx|'
+              CHANGING
+                filename          = lv_filename
+                path              = lv_path
+                fullpath          = lv_fullpath
+                user_action       = lv_action
+              EXCEPTIONS
+                OTHERS            = 1.
+
+            IF sy-subrc <> 0.
+
+              ev_error = 'Error opening save dialog'.
+
+              RETURN.
+
+            ENDIF.
+
+*------------------------------------------------------------*
+* Check User Cancellation
+*------------------------------------------------------------*
+
+            IF lv_action <>
+               cl_gui_frontend_services=>action_ok OR
+               lv_fullpath IS INITIAL.
+
+              RETURN.
+
+            ENDIF.
+
+*------------------------------------------------------------*
+* Download Excel File
+*------------------------------------------------------------*
+
+            CALL METHOD cl_gui_frontend_services=>gui_download
+              EXPORTING
+                filename     = lv_fullpath
+                filetype     = 'BIN'
+                bin_filesize = lv_size
+              CHANGING
+                data_tab     = lt_binary
+              EXCEPTIONS
+                OTHERS       = 1.
+
+            IF sy-subrc <> 0.
+
+              ev_error = 'Excel download failed'.
+
+              RETURN.
+
+            ENDIF.
+
+            MESSAGE 'Excel file downloaded successfully'
+              TYPE 'S'.
+
+        ENDCASE.
+
+      CATCH cx_root INTO DATA(lx_error).
+
+        ev_error = lx_error->get_text( ).
+
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>ON_SAPEVENT
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] ACTION                         LIKE
+* | [--->] POSTDATA                       LIKE
+* | [--->] SENDER                         LIKE
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD on_sapevent.
+
+*------------------------------------------------------------*
+* Handle HTML Viewer Events
+*------------------------------------------------------------*
+
+    DATA: lv_error        TYPE string,
+          lv_render_error TYPE string,
+          lv_payload      TYPE string,
+          lv_notice       TYPE string,
+          lv_action       TYPE string.
+
+    FIELD-SYMBOLS:
+      <ls_export> TYPE ty_export.
+
+*------------------------------------------------------------*
+* Retrieve Current Report Context
+*------------------------------------------------------------*
+
+    READ TABLE gt_exports
+      WITH KEY viewer = sender
+      ASSIGNING <ls_export>.
+
+    IF sy-subrc <> 0.
+
+      MESSAGE 'Report data not found'
+        TYPE 'S' DISPLAY LIKE 'E'.
+
+      RETURN.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Execute HTML Event
+*------------------------------------------------------------*
+
+    CASE action.
+
+*------------------------------------------------------------*
+* Editable Cell Event
+*------------------------------------------------------------*
+
+      WHEN 'EDIT_CELL'.
+
+*------------------------------------------------------------*
+* Retrieve POST Data
+*------------------------------------------------------------*
+
+        CONCATENATE LINES OF postdata
+          INTO lv_payload.
+
+*------------------------------------------------------------*
+* Update Original Internal Table
+*------------------------------------------------------------*
+
+        handle_edit(
+          EXPORTING
+            iv_payload = lv_payload
+          IMPORTING
+            ev_error   = lv_error
+          CHANGING
+            cs_context = <ls_export>
+        ).
+
+*------------------------------------------------------------*
+* Prepare Update Notification
+*------------------------------------------------------------*
+
+        IF lv_error IS INITIAL.
+
+          lv_notice =
+            'Value updated successfully in the internal table'.
+
+        ELSE.
+
+          lv_notice =
+            |Update rejected: { lv_error }|.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Refresh HTML
+*------------------------------------------------------------*
+
+        render(
+          EXPORTING
+            iv_notice  = lv_notice
+          IMPORTING
+            ev_error   = lv_render_error
+          CHANGING
+            cs_context = <ls_export>
+        ).
+
+        IF lv_render_error IS NOT INITIAL.
+
+          MESSAGE lv_render_error
+            TYPE 'S' DISPLAY LIKE 'E'.
+
+          RETURN.
+
+        ENDIF.
+
+        IF lv_error IS INITIAL.
+
+          MESSAGE 'Internal table updated successfully'
+            TYPE 'S'.
+
+        ELSE.
+
+          MESSAGE lv_error
+            TYPE 'S' DISPLAY LIKE 'E'.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Excel Export Event
+*------------------------------------------------------------*
+
+      WHEN 'EXPORT_EXCEL'.
+
+        lv_action = 'EXCEL'.
+
+        native_alv(
+          EXPORTING
+            iv_action  = lv_action
+            ir_data    = <ls_export>-data_ref
+            it_columns = <ls_export>-columns
+            is_options = <ls_export>-options
+          IMPORTING
+            ev_error   = lv_error
+        ).
+
+*------------------------------------------------------------*
+* Standard ALV Event
+*------------------------------------------------------------*
+
+      WHEN 'STANDARD_ALV'.
+
+        lv_action = 'STANDARD_ALV'.
+
+        native_alv(
+          EXPORTING
+            iv_action  = lv_action
+            ir_data    = <ls_export>-data_ref
+            it_columns = <ls_export>-columns
+            is_options = <ls_export>-options
+          IMPORTING
+            ev_error   = lv_error
+        ).
+
+      WHEN OTHERS.
+
+        RETURN.
+
+    ENDCASE.
+
+*------------------------------------------------------------*
+* Handle Errors
+*------------------------------------------------------------*
+
+    IF lv_error IS NOT INITIAL AND
+       action <> 'EDIT_CELL'.
+
+      MESSAGE lv_error
+        TYPE 'S' DISPLAY LIKE 'E'.
+
+    ENDIF.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>PREPARE_COLUMNS
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IT_DATA                        TYPE        ANY TABLE
+* | [--->] IT_COLUMNS                     TYPE        TY_HTML_COLUMNS
+* | [<---] ET_COLUMNS                     TYPE        TY_HTML_COLUMNS
+* | [<---] EV_ERROR                       TYPE        STRING
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD prepare_columns.
+
+*------------------------------------------------------------*
+* Prepare And Validate Dynamic Column Configuration
+*------------------------------------------------------------*
+
+    DATA: lo_table  TYPE REF TO cl_abap_tabledescr,
+          lo_line   TYPE REF TO cl_abap_datadescr,
+          lo_struct TYPE REF TO cl_abap_structdescr,
+          lo_field  TYPE REF TO cl_abap_typedescr,
+          lr_line   TYPE REF TO data,
+
+          lt_seen   TYPE HASHED TABLE OF fieldname
+                    WITH UNIQUE KEY table_line,
+
+          lv_edit   TYPE abap_bool.
+
+    FIELD-SYMBOLS:
+      <ls_template> TYPE any,
+      <lv_field>    TYPE any,
+      <ls_column>   TYPE ty_html_column.
+
+    CLEAR: et_columns,
+           ev_error.
+
+*------------------------------------------------------------*
+* Detect Internal Table Structure
+*------------------------------------------------------------*
+
+    lo_table ?=
+      cl_abap_typedescr=>describe_by_data(
+        it_data
+      ).
+
+    lo_line =
+      lo_table->get_table_line_type( ).
+
+    CASE lo_line->kind.
+
+      WHEN cl_abap_typedescr=>kind_struct.
+
+        lo_struct ?= lo_line.
+
+      WHEN cl_abap_typedescr=>kind_elem.
+
+        " Elementary internal table supported
+
+      WHEN OTHERS.
+
+        ev_error = 'Unsupported internal table type'.
+
+        RETURN.
+
+    ENDCASE.
+
+*------------------------------------------------------------*
+* Copy Column Configuration
+*------------------------------------------------------------*
+
+    et_columns = it_columns.
+
+*------------------------------------------------------------*
+* Automatically Generate Columns
+*------------------------------------------------------------*
+
+    IF et_columns IS INITIAL.
+
+      IF lo_line->kind =
+         cl_abap_typedescr=>kind_struct.
+
+        LOOP AT lo_struct->components
+          INTO DATA(ls_component).
+
+          APPEND VALUE #(
+
+            fieldname = ls_component-name
+            header    = ls_component-name
+            editable  = abap_false
+
+          ) TO et_columns.
+
+        ENDLOOP.
+
+      ELSE.
+
+        APPEND VALUE #(
+
+          fieldname = 'TABLE_LINE'
+          header    = 'Value'
+          editable  = abap_false
+
+        ) TO et_columns.
+
+      ENDIF.
+
+    ENDIF.
+
+    IF et_columns IS INITIAL.
+
+      ev_error = 'No columns available'.
+
+      RETURN.
+
+    ENDIF.
+
+*------------------------------------------------------------*
+* Create Structure Template
+*------------------------------------------------------------*
+
+    CREATE DATA lr_line
+      TYPE HANDLE lo_line.
+
+    ASSIGN lr_line->*
+      TO <ls_template>.
+
+*------------------------------------------------------------*
+* Validate Each Column
+*------------------------------------------------------------*
+
+    LOOP AT et_columns ASSIGNING <ls_column>.
+
+      TRANSLATE <ls_column>-fieldname
+        TO UPPER CASE.
+
+      INSERT <ls_column>-fieldname
+        INTO TABLE lt_seen.
+
+      IF sy-subrc <> 0.
+
+        ev_error =
+          |Duplicate field: { <ls_column>-fieldname }|.
+
+        RETURN.
+
+      ENDIF.
+
+      UNASSIGN <lv_field>.
+
+*------------------------------------------------------------*
+* Assign Structure Field
+*------------------------------------------------------------*
+
+      IF lo_line->kind =
+         cl_abap_typedescr=>kind_struct.
+
+        ASSIGN COMPONENT <ls_column>-fieldname
+          OF STRUCTURE <ls_template>
+          TO <lv_field>.
+
+      ELSE.
+
+        IF <ls_column>-fieldname = 'TABLE_LINE'.
+
+          ASSIGN <ls_template>
+            TO <lv_field>.
+
+        ENDIF.
+
+      ENDIF.
+
+      IF <lv_field> IS NOT ASSIGNED.
+
+        ev_error =
+          |Invalid field: { <ls_column>-fieldname }|.
+
+        RETURN.
+
+      ENDIF.
+
+*------------------------------------------------------------*
+* Validate Field Type
+*------------------------------------------------------------*
+
+      lo_field =
+        cl_abap_typedescr=>describe_by_data(
+          <lv_field>
+        ).
+
+      IF lo_field->kind <>
+         cl_abap_typedescr=>kind_elem.
+
+        ev_error =
+          |Unsupported field: { <ls_column>-fieldname }|.
+
+        RETURN.
+
+      ENDIF.
+
+*------------------------------------------------------------*
+* Default Column Heading
+*------------------------------------------------------------*
+
+      IF <ls_column>-header IS INITIAL.
+
+        <ls_column>-header =
+          <ls_column>-fieldname.
+
+      ENDIF.
+
+*------------------------------------------------------------*
+* Validate Editable Column
+*------------------------------------------------------------*
+
+      IF <ls_column>-editable = abap_true.
+
+        lv_edit = abap_true.
+
+        IF can_edit( <lv_field> ) = abap_false.
+
+          ev_error =
+            |Field { <ls_column>-fieldname } cannot be edited|.
+
+          RETURN.
+
+        ENDIF.
+
+      ENDIF.
+
+    ENDLOOP.
+
+*------------------------------------------------------------*
+* Protect Internal Table Keys
+*------------------------------------------------------------*
+
+    IF lv_edit = abap_true.
+
+      IF lo_table->table_kind <>
+         cl_abap_tabledescr=>tablekind_std.
+
+        ev_error =
+          'Editable reports require a standard internal table'.
+
+        RETURN.
+
+      ENDIF.
+
+      DATA(lt_keys) = lo_table->get_keys( ).
+
+      IF lines( lt_keys ) > 1.
+
+        ev_error =
+          'Editable tables must not have secondary keys'.
+
+        RETURN.
+
+      ENDIF.
+
+    ENDIF.
+
+  ENDMETHOD.
+
+
+* <SIGNATURE>---------------------------------------------------------------------------------------+
+* | Static Private Method ZCL_HTML_REPORT=>RENDER
+* +-------------------------------------------------------------------------------------------------+
+* | [--->] IV_NOTICE                      TYPE        STRING(optional)
+* | [<---] EV_ERROR                       TYPE        STRING
+* | [<-->] CS_CONTEXT                     TYPE        TY_EXPORT
+* +--------------------------------------------------------------------------------------</SIGNATURE>
+  METHOD render.
+
+*------------------------------------------------------------*
+* Generate And Refresh HTML Using Original Internal Table
+*------------------------------------------------------------*
+
+    DATA: lv_html  TYPE string,
+          lv_xhtml TYPE xstring,
+          lt_html  TYPE solix_tab,
+          lv_url   TYPE swk_url,
+
+          lr_row   TYPE REF TO data.
+
+    FIELD-SYMBOLS:
+      <lt_data> TYPE ANY TABLE,
+      <ls_row>  TYPE any.
+
+    CLEAR ev_error.
+
+*------------------------------------------------------------*
+* Validate References
+*------------------------------------------------------------*
+
+    IF cs_context-data_ref IS NOT BOUND.
+
+      ev_error =
+        'Original internal table is unavailable'.
+
+      RETURN.
+
+    ENDIF.
+
+    IF cs_context-viewer IS NOT BOUND.
+
+      ev_error = 'HTML Viewer is unavailable'.
+
+      RETURN.
+
+    ENDIF.
+
+    ASSIGN cs_context-data_ref->*
+      TO <lt_data>.
+
+    IF <lt_data> IS NOT ASSIGNED.
+
+      ev_error = 'Cannot access internal table'.
+
+      RETURN.
+
+    ENDIF.
+
+    TRY.
+
+*------------------------------------------------------------*
+* Generate New Revision
+*------------------------------------------------------------*
+
+        gv_revision = gv_revision + 1.
+
+        cs_context-revision = gv_revision.
+
+*------------------------------------------------------------*
+* Store Original Internal Table Row References
+*------------------------------------------------------------*
+
+        CLEAR cs_context-row_refs.
+
+        LOOP AT <lt_data> ASSIGNING <ls_row>.
+
+          GET REFERENCE OF <ls_row>
+            INTO lr_row.
+
+          APPEND lr_row
+            TO cs_context-row_refs.
+
+        ENDLOOP.
+
+*------------------------------------------------------------*
+* Generate HTML
+*------------------------------------------------------------*
+
+        build_html(
+          EXPORTING
+            it_data     = <lt_data>
+            it_columns  = cs_context-columns
+            is_options  = cs_context-options
+            iv_revision = cs_context-revision
+            iv_notice   = iv_notice
+          IMPORTING
+            ev_html     = lv_html
+            ev_error    = ev_error
+        ).
+
+        IF ev_error IS NOT INITIAL.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Convert HTML To UTF-8
+*------------------------------------------------------------*
+
+        lv_xhtml =
+          cl_abap_codepage=>convert_to(
+            source   = lv_html
+            codepage = 'UTF-8'
+          ).
+
+        lt_html =
+          cl_bcs_convert=>xstring_to_solix(
+            lv_xhtml
+          ).
+
+*------------------------------------------------------------*
+* Load HTML Into Viewer
+*------------------------------------------------------------*
+
+        CALL METHOD cs_context-viewer->load_data
+          EXPORTING
+            type         = 'text'
+            subtype      = 'html'
+            size         = xstrlen( lv_xhtml )
+          IMPORTING
+            assigned_url = lv_url
+          CHANGING
+            data_table   = lt_html
+          EXCEPTIONS
+            OTHERS       = 1.
+
+        IF sy-subrc <> 0.
+
+          ev_error = 'Error loading HTML content'.
+
+          RETURN.
+
+        ENDIF.
+
+*------------------------------------------------------------*
+* Display HTML
+*------------------------------------------------------------*
+
+        CALL METHOD cs_context-viewer->show_url
+          EXPORTING
+            url      = lv_url
+            in_place = abap_true
+          EXCEPTIONS
+            OTHERS   = 1.
+
+        IF sy-subrc <> 0.
+
+          ev_error = 'Error displaying HTML content'.
+
+          RETURN.
+
+        ENDIF.
+
+      CATCH cx_root INTO DATA(lx_error).
+
+        ev_error = lx_error->get_text( ).
+
+    ENDTRY.
+
+  ENDMETHOD.
+ENDCLASS.
